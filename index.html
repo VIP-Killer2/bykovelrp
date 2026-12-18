@@ -18,8 +18,9 @@
   <script src="https://unpkg.com/@babel/standalone/babel.min.js">
 </script>
   <!-- Supabase JS v2 для хмарної синхронізації стану порталу -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2">
-</script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- tus: відновлюване завантаження великих відео частинами -->
+  <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4/dist/tus.min.js"></script>
   <style>
     /* Базові анімації фону, частинок та сітки порталу */
     .cyber-grid {
@@ -296,7 +297,8 @@
       background-size:190px 190px,260px 260px,220px 220px,300px 300px; }
     #root, #app, main { position:relative; z-index:1; }
     .bukovel-winter-banner { background:linear-gradient(105deg,rgba(8,31,57,.96),rgba(17,68,105,.78)),radial-gradient(circle at 82% 50%,rgba(180,232,255,.3),transparent 30%); border:1px solid rgba(148,211,255,.28); box-shadow:0 18px 45px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.08); }
-    .bukovel-profile-nft { display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:34px;padding:0 8px;border-radius:12px;background:linear-gradient(145deg,rgba(117,190,239,.22),rgba(15,48,78,.9));border:1px solid rgba(160,220,255,.42);box-shadow:0 5px 16px rgba(0,0,0,.22); }
+    .bukovel-profile-nft { display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:34px;padding:0 8px;border-radius:12px;background:linear-gradient(145deg,rgba(117,190,239,.22),rgba(15,48,78,.9));border:1px solid rgba(160,220,255,.42);box-shadow:0 5px 16px rgba(0,0,0,.22);transition:transform .18s ease,box-shadow .18s ease,filter .18s ease;transform-style:preserve-3d; }
+    .bukovel-profile-nft:hover { transform:translateY(-3px) perspective(500px) rotateX(7deg) rotateY(-7deg);box-shadow:0 10px 24px rgba(20,150,230,.22),0 0 18px rgba(130,210,255,.2);filter:brightness(1.18); }
 </style>
 </head>
 <body class="bg-[#07090e] text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-200">
@@ -346,6 +348,33 @@
         console.warn('Supabase client init warning:', err);
         return null;
       }
+    }
+
+    // Великі медіафайли завантажуються частинами через TUS (resumable upload).
+    // Фактичний ліміт також має бути дозволений у Supabase Storage для цього проєкту.
+    const MAX_VIDEO_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024;
+    const MAX_IMAGE_UPLOAD_BYTES = 8 * 1024 * 1024;
+    function uploadPortalMediaResumable(client, bucket, objectPath, file, onProgress) {
+      return new Promise(async (resolve, reject) => {
+        try {
+          if (!window.tus || !window.tus.Upload) throw new Error('Бібліотека відновлюваного завантаження не завантажилася.');
+          const { data: sessionData } = await client.auth.getSession();
+          const token = sessionData?.session?.access_token || SUPABASE_CONFIG.anonKey;
+          const upload = new window.tus.Upload(file, {
+            endpoint: `${normalizeSupabaseUrl(SUPABASE_CONFIG.url)}/storage/v1/upload/resumable`,
+            chunkSize: 6 * 1024 * 1024,
+            retryDelays: [0, 1000, 3000, 5000, 10000],
+            uploadDataDuringCreation: true,
+            removeFingerprintOnSuccess: true,
+            headers: { apikey: SUPABASE_CONFIG.anonKey, authorization: `Bearer ${token}`, 'x-upsert': 'false' },
+            metadata: { bucketName: bucket, objectName: objectPath, contentType: file.type || 'application/octet-stream', cacheControl: '3600' },
+            onError: reject,
+            onProgress: (sent, total) => onProgress && onProgress(total ? Math.round(sent / total * 100) : 0),
+            onSuccess: () => resolve({ path: objectPath })
+          });
+          upload.start();
+        } catch (error) { reject(error); }
+      });
     }
 
     /**
@@ -805,6 +834,16 @@
       { id: 'nft_moon', category: 'profile-nft', price: 280, emoji: '🌙', nameUa: 'Місячний оберіг', nameRu: 'Лунный оберег', descUa: 'Невеликий нічний символ біля профільної картки.', descRu: 'Небольшой ночной символ возле карточки профиля.', gradient: 'linear-gradient(135deg, #25264f 0%, #0c1d32 100%)', borderGlow: '#c6caff', particleType: 'none' },
       { id: 'nft_pine', category: 'profile-nft', price: 220, emoji: '🌲', nameUa: 'Смарагдова ялина', nameRu: 'Изумрудная ель', descUa: 'Зимовий декоративний символ BUKOVEL RP.', descRu: 'Зимний декоративный символ BUKOVEL RP.', gradient: 'linear-gradient(135deg, #174536 0%, #0c1d32 100%)', borderGlow: '#9ae6bd', particleType: 'none' },
       { id: 'nft_medal', category: 'profile-nft', price: 700, emoji: '🏅', nameUa: 'Медаль ветерана', nameRu: 'Медаль ветерана', descUa: 'Особлива колекційна медаль для профілю.', descRu: 'Особая коллекционная медаль для профиля.', gradient: 'linear-gradient(135deg, #59451b 0%, #0c1d32 100%)', borderGlow: '#ffe39a', particleType: 'none' },
+      { id: 'nft_aurora', category: 'profile-nft', price: 850, emoji: '🌌', nameUa: 'Полярне сяйво', nameRu: 'Северное сияние', descUa: 'Рідкісна переливчаста емблема.', descRu: 'Редкая переливающаяся эмблема.', gradient: 'linear-gradient(135deg,#164e63,#312e81,#0c1d32)', borderGlow: '#67e8f9', particleType: 'sparkles' },
+      { id: 'nft_phoenix', category: 'profile-nft', price: 950, emoji: '🪽', nameUa: 'Крила фенікса', nameRu: 'Крылья феникса', descUa: 'Легендарний знак відродження.', descRu: 'Легендарный знак возрождения.', gradient: 'linear-gradient(135deg,#7c2d12,#7f1d1d,#0c1d32)', borderGlow: '#fdba74', particleType: 'fire_blazing' },
+      { id: 'nft_sapphire', category: 'profile-nft', price: 520, emoji: '🔷', nameUa: 'Сапфіровий знак', nameRu: 'Сапфировый знак', descUa: 'Глибокий синій кристал для профілю.', descRu: 'Глубокий синий кристалл для профиля.', gradient: 'linear-gradient(135deg,#1e40af,#0c1d32)', borderGlow: '#93c5fd', particleType: 'none' },
+      { id: 'nft_comet', category: 'profile-nft', price: 620, emoji: '☄️', nameUa: 'Комета', nameRu: 'Комета', descUa: 'Динамічний небесний символ.', descRu: 'Динамичный небесный символ.', gradient: 'linear-gradient(135deg,#4338ca,#0c1d32)', borderGlow: '#c4b5fd', particleType: 'sparkles' },
+      { id: 'nft_evergreen', category: 'profile-nft', price: 390, emoji: '🌿', nameUa: 'Вічнозелений оберіг', nameRu: 'Вечно зелёный оберег', descUa: 'Природний символ Карпат.', descRu: 'Природный символ Карпат.', gradient: 'linear-gradient(135deg,#14532d,#0c1d32)', borderGlow: '#86efac', particleType: 'none' },
+      { id: 'nft_thunder', category: 'profile-nft', price: 760, emoji: '⚡', nameUa: 'Грім Карпат', nameRu: 'Гром Карпат', descUa: 'Енергійний електричний знак.', descRu: 'Энергичный электрический знак.', gradient: 'linear-gradient(135deg,#713f12,#1e293b)', borderGlow: '#fde047', particleType: 'sparkles' },
+      { id: 'nft_snowfox', category: 'profile-nft', price: 480, emoji: '🦊', nameUa: 'Сніжна лисиця', nameRu: 'Снежная лисица', descUa: 'Зимовий талісман колекції.', descRu: 'Зимний талисман коллекции.', gradient: 'linear-gradient(135deg,#475569,#0c1d32)', borderGlow: '#e2e8f0', particleType: 'snow' },
+      { id: 'nft_compass', category: 'profile-nft', price: 430, emoji: '🧭', nameUa: 'Компас мандрівника', nameRu: 'Компас путешественника', descUa: 'Знак тих, хто завжди знаходить шлях.', descRu: 'Знак тех, кто всегда находит путь.', gradient: 'linear-gradient(135deg,#78350f,#0c1d32)', borderGlow: '#fcd34d', particleType: 'none' },
+      { id: 'nft_sunrise', category: 'profile-nft', price: 580, emoji: '🌅', nameUa: 'Карпатський світанок', nameRu: 'Карпатский рассвет', descUa: 'Теплий знак нового початку.', descRu: 'Тёплый знак нового начала.', gradient: 'linear-gradient(135deg,#9a3412,#7c2d12,#0c1d32)', borderGlow: '#fdba74', particleType: 'none' },
+      { id: 'nft_blackdiamond', category: 'profile-nft', price: 1100, emoji: '🖤', nameUa: 'Чорний діамант', nameRu: 'Чёрный бриллиант', descUa: 'Ексклюзивний темний колекційний знак.', descRu: 'Эксклюзивный тёмный коллекционный знак.', gradient: 'linear-gradient(135deg,#334155,#020617)', borderGlow: '#cbd5e1', particleType: 'sparkles' },
     ];
 
     const INITIAL_FACTIONS = [
@@ -1066,6 +1105,9 @@
       const [numberHuntDone, setNumberHuntDone] = useState(false);
       const [ownerAddAdminNick, setOwnerAddAdminNick] = useState('');
       const [ownerHrSearch, setOwnerHrSearch] = useState('');
+      const [registrySearch, setRegistrySearch] = useState('');
+      const [nftGrantNick, setNftGrantNick] = useState('');
+      const [nftGrantId, setNftGrantId] = useState('');
       const [portalSettings, setPortalSettings] = useState({ announcement: '', maintenanceMode: false, registrationsOpen: true });
       const [ownerAnnouncementDraft, setOwnerAnnouncementDraft] = useState('');
 
@@ -1147,6 +1189,10 @@
       const [chatMessages, setChatMessages] = useState(() => Array.isArray(initialDb.chatMessages) ? initialDb.chatMessages : []);
       const [chatUpdatedAt, setChatUpdatedAt] = useState(() => initialDb.chatUpdatedAt || '1970-01-01T00:00:00.000Z');
       const [chatDraft, setChatDraft] = useState('');
+      const [chatFile, setChatFile] = useState(null);
+      const [chatUploading, setChatUploading] = useState(false);
+      const [chatUploadProgress, setChatUploadProgress] = useState(0);
+      const [chatMediaUrls, setChatMediaUrls] = useState({});
       const [adminLogs, setAdminLogs] = useState(() => initialDb.adminLogs || []);
       // Ігри, створені власником, зберігаються у спільному знімку порталу.
       const [customMiniGames, setCustomMiniGames] = useState(() => Array.isArray(initialDb.customMiniGames) ? initialDb.customMiniGames : []);
@@ -1450,9 +1496,32 @@
       const [complaintForm, setComplaintForm] = useState({ category: 'player', subject: '', details: '', evidenceUrl: '' });
       const [complaintFile, setComplaintFile] = useState(null);
       const [complaintUploading, setComplaintUploading] = useState(false);
+      const [complaintUploadProgress, setComplaintUploadProgress] = useState(0);
       const [complaintReviewNotes, setComplaintReviewNotes] = useState({});
       const [complaintMediaUrls, setComplaintMediaUrls] = useState({});
       const [applicationReviewNotes, setApplicationReviewNotes] = useState({});
+
+      const handleSendChatMedia = async () => {
+        if (!currentUserProfile || !chatFile || !supabaseClient || chatUploading) return;
+        const isVideo = chatFile.type.startsWith('video/');
+        const isImage = chatFile.type.startsWith('image/');
+        const maxBytes = isVideo ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+        if (!isVideo && !isImage) { addToast(lang === 'ua' ? 'Дозволені лише фото або відео.' : 'Разрешены только фото или видео.', 'error'); return; }
+        if (chatFile.size > maxBytes) { addToast(lang === 'ua' ? 'Фото — до 8 МБ, відео — до 4 ГБ.' : 'Фото — до 8 МБ, видео — до 4 ГБ.', 'error'); return; }
+        setChatUploading(true); setChatUploadProgress(0);
+        try {
+          const safeName = chatFile.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
+          const path = `chat/${currentUserProfile.uid}/${Date.now()}_${safeName}`;
+          await uploadPortalMediaResumable(supabaseClient, 'complaint-evidence', path, chatFile, setChatUploadProgress);
+          const now = Date.now();
+          const message = { id: `chat_${currentUserProfile.uid}_${now}`, userId: currentUserProfile.uid, nickname: sanitizeText(currentUserProfile.nickname, 32), text: sanitizeText(chatDraft, 300), attachment: { name: chatFile.name, type: chatFile.type, path }, createdAt: new Date(now).toISOString() };
+          setChatMessages(prev => [...prev, message].slice(-300));
+          setChatUpdatedAt(new Date(now).toISOString());
+          setChatFile(null); setChatDraft('');
+          addToast(lang === 'ua' ? 'Медіафайл надіслано в чат.' : 'Медиафайл отправлен в чат.', 'success');
+        } catch (err) { addToast(err?.message || (lang === 'ua' ? 'Не вдалося завантажити файл.' : 'Не удалось загрузить файл.'), 'error'); }
+        finally { setChatUploading(false); setChatUploadProgress(0); }
+      };
 
       const handleSubmitComplaint = async (e) => {
         e.preventDefault();
@@ -1462,18 +1531,19 @@
           return;
         }
         setComplaintUploading(true);
+        setComplaintUploadProgress(0);
         try {
           let attachment = null;
           if (complaintFile) {
             if (!supabaseClient) throw new Error(lang === 'ua' ? 'Для завантаження файлів потрібне підключення до хмари.' : 'Для загрузки файлов требуется подключение к облаку.');
-            const allowed = complaintFile.type.startsWith('image/') || complaintFile.type.startsWith('video/');
-            const maxBytes = complaintFile.type.startsWith('video/') ? 25 * 1024 * 1024 : 8 * 1024 * 1024;
+            const isVideo = complaintFile.type.startsWith('video/');
+            const allowed = complaintFile.type.startsWith('image/') || isVideo;
+            const maxBytes = isVideo ? MAX_VIDEO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
             if (!allowed) throw new Error(lang === 'ua' ? 'Дозволені лише фото або відео.' : 'Разрешены только фото или видео.');
-            if (complaintFile.size > maxBytes) throw new Error(lang === 'ua' ? 'Файл завеликий: фото до 8 МБ, відео до 25 МБ.' : 'Файл слишком большой: фото до 8 МБ, видео до 25 МБ.');
+            if (complaintFile.size > maxBytes) throw new Error(lang === 'ua' ? 'Файл завеликий: фото до 8 МБ, відео до 4 ГБ.' : 'Файл слишком большой: фото до 8 МБ, видео до 4 ГБ.');
             const safeName = complaintFile.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-80);
             const path = `${currentUserProfile.uid}/${Date.now()}_${safeName}`;
-            const { error: uploadError } = await supabaseClient.storage.from('complaint-evidence').upload(path, complaintFile, { upsert: false, contentType: complaintFile.type });
-            if (uploadError) throw new Error(lang === 'ua' ? 'Не вдалося завантажити доказ. Перевірте приватний Storage bucket complaint-evidence та політики upload/select.' : 'Не удалось загрузить доказательство. Проверьте приватный Storage bucket complaint-evidence и политики upload/select.');
+            await uploadPortalMediaResumable(supabaseClient, 'complaint-evidence', path, complaintFile, setComplaintUploadProgress);
             attachment = { name: complaintFile.name, type: complaintFile.type, path };
           }
           const item = {
@@ -1492,6 +1562,7 @@
           addToast(err?.message || (lang === 'ua' ? 'Помилка надсилання скарги.' : 'Ошибка отправки жалобы.'), 'error');
         } finally {
           setComplaintUploading(false);
+          setComplaintUploadProgress(0);
         }
       };
 
@@ -1501,6 +1572,19 @@
         logAdmin(`${status === 'approved' ? 'Схвалив' : 'Відхилив'} скаргу: ${complaint.subject}`, `${status === 'approved' ? 'Одобрил' : 'Отклонил'} жалобу: ${complaint.subject}`, complaint.nickname);
         addToast(lang === 'ua' ? 'Рішення щодо скарги збережено.' : 'Решение по жалобе сохранено.', 'success');
       };
+      useEffect(() => {
+        if (!supabaseClient || activePage !== 'chat') return;
+        let cancelled = false;
+        (async () => {
+          const entries = await Promise.all(chatMessages.filter(m => m.attachment?.path).map(async m => {
+            const { data, error } = await supabaseClient.storage.from('complaint-evidence').createSignedUrl(m.attachment.path, 3600);
+            return [m.id, error ? '' : (data?.signedUrl || '')];
+          }));
+          if (!cancelled) setChatMediaUrls(Object.fromEntries(entries));
+        })();
+        return () => { cancelled = true; };
+      }, [supabaseClient, activePage, chatMessages]);
+
       useEffect(() => {
         if (!supabaseClient || activePage !== 'admin') return;
         let cancelled = false;
@@ -3157,7 +3241,7 @@
                         </div>
                         <div className="text-xs text-slate-300">
                           {t.cabinet.activeTheme}:{' '}
-                          <strong>
+                          <strong className="bukovel-profile-nft">
                             {activeUserTheme
                               ? lang === 'ua'
                                 ? activeUserTheme.nameUa
@@ -3318,7 +3402,7 @@
                           if (!th) return null;
                           const active = currentUserProfile.activeThemeId === th.id;
                           return (
-                            <div key={th.id} className="rounded-2xl overflow-hidden border border-slate-700 bg-[#0a0e17]">
+                            <div key={th.id} onMouseMove={e=>{const r=e.currentTarget.getBoundingClientRect();const x=(e.clientX-r.left)/r.width-.5;const y=(e.clientY-r.top)/r.height-.5;e.currentTarget.style.transform=`perspective(700px) rotateX(${(-y*8).toFixed(2)}deg) rotateY(${(x*9).toFixed(2)}deg) translateY(-2px)`;e.currentTarget.style.boxShadow=`0 16px 34px rgba(0,0,0,.32),0 0 22px ${th.borderGlow||"rgba(56,189,248,.2)"}`;}} onMouseLeave={e=>{e.currentTarget.style.transform="";e.currentTarget.style.boxShadow="";}} className="rounded-2xl overflow-hidden border border-slate-700 bg-[#0a0e17] transition-all duration-150 will-change-transform">
                               <div style={{ background: th.gradient }} className="h-28 relative p-4 flex items-end">
                                 <ThemeAtmosphere theme={th} isMobile={isMobile} />
                                 <span className="relative z-10 font-bold text-white">
@@ -4054,13 +4138,20 @@
                     {chatMessages.length === 0 ? <div className="m-auto text-center text-sm text-slate-500">{lang === 'ua' ? 'Поки повідомлень немає. Напиши першим.' : 'Пока сообщений нет. Напиши первым.'}</div> : [...chatMessages].sort((a,b) => (Date.parse(a.createdAt)||0) - (Date.parse(b.createdAt)||0)).map((message) => (
                       <article key={message.id} className="max-w-full rounded-2xl border border-white/10 bg-white/[.035] p-3">
                         <div className="mb-1 flex flex-wrap items-center justify-between gap-2"><div className="text-xs font-black text-cyan-200">{message.nickname || 'Player'}</div><div className="flex items-center gap-2"><time className="text-[10px] text-slate-500">{message.createdAt ? new Date(message.createdAt).toLocaleString() : ''}</time>{isAdmin && <button type="button" onClick={() => { setChatMessages(prev => prev.filter(x => x.id !== message.id)); setChatUpdatedAt(new Date().toISOString()); }} className="rounded-md px-2 py-1 text-[10px] font-bold text-rose-300 hover:bg-rose-500/10">{lang === 'ua' ? 'Видалити' : 'Удалить'}</button>}</div></div>
-                        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">{message.text}</p>
+                        {message.text && <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-200">{message.text}</p>}
+                        {message.attachment && chatMediaUrls[message.id] && (message.attachment.type?.startsWith('video/') ? <video controls preload="metadata" src={chatMediaUrls[message.id]} className="mt-2 max-h-96 w-full rounded-xl bg-black" /> : <img src={chatMediaUrls[message.id]} alt={message.attachment.name || 'Chat image'} loading="lazy" className="mt-2 max-h-80 rounded-xl object-contain" />)}
                       </article>
                     ))}
                   </div>
-                  <form onSubmit={(e) => { e.preventDefault(); const text = sanitizeText(chatDraft, 300); if (!text || !currentUserProfile?.nickname) return; const now = Date.now(); if (now - (chatSendCooldownRef.current || 0) < 1200) { addToast(lang === 'ua' ? 'Зачекай трохи перед наступним повідомленням.' : 'Подожди немного перед следующим сообщением.', 'error'); return; } chatSendCooldownRef.current = now; setChatUpdatedAt(new Date(now).toISOString()); setChatMessages(prev => [...prev, { id: `chat_${currentUserProfile.uid}_${now}`, userId: currentUserProfile.uid, nickname: sanitizeText(currentUserProfile.nickname, 32), text, createdAt: new Date(now).toISOString() }].slice(-300)); setChatDraft(''); }} className="flex flex-col gap-2 border-t border-white/10 bg-black/20 p-3 sm:flex-row sm:p-4">
-                    <input value={chatDraft} onChange={(e) => setChatDraft(e.target.value)} maxLength={300} placeholder={lang === 'ua' ? 'Напиши повідомлення...' : 'Напиши сообщение...'} className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-[#080d16] px-4 py-3 text-sm text-white" />
-                    <button type="submit" disabled={!chatDraft.trim()} className="rounded-xl bg-cyan-600 px-5 py-3 text-sm font-black text-white disabled:opacity-40">{lang === 'ua' ? 'Надіслати' : 'Отправить'}</button>
+                  <form onSubmit={(e) => { e.preventDefault(); const text = sanitizeText(chatDraft, 300); if (!text || !currentUserProfile?.nickname) return; const now = Date.now(); if (now - (chatSendCooldownRef.current || 0) < 1200) { addToast(lang === 'ua' ? 'Зачекай трохи перед наступним повідомленням.' : 'Подожди немного перед следующим сообщением.', 'error'); return; } chatSendCooldownRef.current = now; setChatUpdatedAt(new Date(now).toISOString()); setChatMessages(prev => [...prev, { id: `chat_${currentUserProfile.uid}_${now}`, userId: currentUserProfile.uid, nickname: sanitizeText(currentUserProfile.nickname, 32), text, createdAt: new Date(now).toISOString() }].slice(-300)); setChatDraft(''); }} className="flex flex-col gap-2 border-t border-white/10 bg-black/20 p-3 sm:p-4">
+                    <input value={chatDraft} onChange={(e) => setChatDraft(e.target.value)} maxLength={300} placeholder={lang === 'ua' ? 'Напиши повідомлення...' : 'Напиши сообщение...'} className="min-w-0 rounded-xl border border-slate-700 bg-[#080d16] px-4 py-3 text-sm text-white" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="cursor-pointer rounded-xl border border-slate-600 px-3 py-2 text-xs font-bold text-slate-200">{lang === 'ua' ? '📎 Фото / відео' : '📎 Фото / видео'}<input type="file" accept="image/*,video/*" onChange={e => setChatFile(e.target.files?.[0] || null)} className="hidden" /></label>
+                      {chatFile && <span className="min-w-0 flex-1 truncate text-xs text-cyan-300">{chatFile.name} · {(chatFile.size / (1024*1024)).toFixed(1)} МБ</span>}
+                      <button type="submit" disabled={!chatDraft.trim()} className="rounded-xl bg-cyan-600 px-5 py-3 text-sm font-black text-white disabled:opacity-40">{lang === 'ua' ? 'Надіслати текст' : 'Отправить текст'}</button>
+                      <button type="button" onClick={handleSendChatMedia} disabled={!chatFile || chatUploading} className="rounded-xl bg-violet-600 px-5 py-3 text-sm font-black text-white disabled:opacity-40">{chatUploading ? `${lang === 'ua' ? 'Завантаження' : 'Загрузка'} ${chatUploadProgress}%` : (lang === 'ua' ? 'Надіслати файл' : 'Отправить файл')}</button>
+                    </div>
+                    {(chatUploading || chatFile) && <div className="text-[11px] text-slate-400">{lang === 'ua' ? 'Фото до 8 МБ · відео до 4 ГБ. Великі файли завантажуються частинами.' : 'Фото до 8 МБ · видео до 4 ГБ. Большие файлы загружаются частями.'}{chatUploading && <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-cyan-400 transition-all" style={{width:`${chatUploadProgress}%`}} /></div>}</div>}
                   </form>
                   <p className="px-4 pb-3 text-[10px] leading-relaxed text-slate-500">{lang === 'ua' ? 'Не публікуй особисті дані та образливі повідомлення. Адміністрація може видаляти повідомлення.' : 'Не публикуй личные данные и оскорбления. Администрация может удалять сообщения.'}</p>
                 </div>
@@ -4083,9 +4174,10 @@
                   </div>
                   <textarea required maxLength={2000} rows={5} value={complaintForm.details} onChange={e => setComplaintForm(p => ({...p, details:e.target.value}))} placeholder={lang === 'ua' ? 'Детально опишіть ситуацію, дату та обставини...' : 'Подробно опишите ситуацию, дату и обстоятельства...'} className="w-full rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white" />
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <label className="block rounded-xl border border-dashed border-slate-600 bg-black/20 p-3 text-sm text-slate-300">{lang === 'ua' ? 'Фото або відео (фото до 8 МБ, відео до 25 МБ)' : 'Фото или видео (фото до 8 МБ, видео до 25 МБ)'}<input type="file" accept="image/*,video/*" onChange={e => setComplaintFile(e.target.files?.[0] || null)} className="mt-2 block w-full text-xs" />{complaintFile && <span className="mt-2 block text-cyan-300">{complaintFile.name}</span>}</label>
+                    <label className="block rounded-xl border border-dashed border-slate-600 bg-black/20 p-3 text-sm text-slate-300">{lang === 'ua' ? 'Фото або відео (фото до 8 МБ, відео до 4 ГБ)' : 'Фото или видео (фото до 8 МБ, видео до 4 ГБ)'}<input type="file" accept="image/*,video/*" onChange={e => setComplaintFile(e.target.files?.[0] || null)} className="mt-2 block w-full text-xs" />{complaintFile && <span className="mt-2 block text-cyan-300">{complaintFile.name} · {(complaintFile.size / (1024*1024)).toFixed(1)} МБ</span>}</label>
                     <input value={complaintForm.evidenceUrl} onChange={e => setComplaintForm(p => ({...p, evidenceUrl:e.target.value}))} placeholder={lang === 'ua' ? 'Або посилання на доказ (YouTube тощо)' : 'Или ссылка на доказательство (YouTube и т. п.)'} className="rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white" />
                   </div>
+                  {complaintUploading && <div className="h-2 overflow-hidden rounded-full bg-slate-800"><div className="h-full rounded-full bg-rose-400 transition-all" style={{width:`${complaintUploadProgress}%`}} /></div>}
                   <button disabled={complaintUploading} className="rounded-xl bg-gradient-to-r from-rose-600 to-purple-600 px-6 py-3 text-sm font-black text-white disabled:opacity-50">{complaintUploading ? (lang === 'ua' ? 'Надсилання...' : 'Отправка...') : (lang === 'ua' ? 'Надіслати скаргу' : 'Отправить жалобу')}</button>
                 </form>
                 <section className="space-y-3"><h2 className="text-lg font-black text-white">{lang === 'ua' ? 'Мої скарги' : 'Мои жалобы'}</h2>
@@ -4156,13 +4248,14 @@
                       {[
                         { id: 'dashboard', label: lang === 'ua' ? 'Огляд' : 'Обзор' },
                         { id: 'users', label: t.admin.tabs.users },
+                        { id: 'registry', label: lang === 'ua' ? 'Пошук посвідчень' : 'Поиск удостоверений' },
+                        { id: 'nft_grant', label: lang === 'ua' ? 'Видача NFT' : 'Выдача NFT' },
                         { id: 'cr', label: t.admin.tabs.cr },
                         { id: 'shop', label: t.admin.tabs.shop },
                         { id: 'factions', label: t.admin.tabs.factions },
                         { id: 'licenses', label: t.admin.tabs.licenses },
                         { id: 'complaints', label: lang === 'ua' ? `Скарги (${complaints.filter(c => c.status === 'pending').length})` : `Жалобы (${complaints.filter(c => c.status === 'pending').length})` },
                         { id: 'content', label: t.admin.tabs.content },
-                        ...(isOwner ? [{ id: 'minigame_builder', label: lang === 'ua' ? 'Конструктор мініігор' : 'Конструктор мини-игр' }] : []),
                         { id: 'logs', label: t.admin.tabs.logs },
                         ...(isOwner ? [{ id: 'owner', label: 'ПАНЕЛЬ ВЛАСНИКА' }] : [])
                       ].map((tab) => (
@@ -4188,9 +4281,34 @@
                           <p className="mt-1 text-sm text-slate-400">{lang==='ua'?'Швидкий огляд активності та інструменти адміністрації.':'Быстрый обзор активности и инструменты администрации.'}</p>
                           <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-3">{[[lang==='ua'?'Гравці':'Игроки',allUsers.length,'👥'],[lang==='ua'?'Заявки':'Заявки',factionApps.length+licenseApps.length,'📨'],[lang==='ua'?'Скарги':'Жалобы',complaints.length,'⚑'],[lang==='ua'?'Публікації':'Публикации',newsList.length,'📰'],[lang==='ua'?'Записи журналу':'Записи журнала',adminLogs.length,'📋']].map(([label,value,icon])=><div key={label} className="rounded-2xl border border-white/10 bg-black/25 p-4 shadow-lg"><div className="text-xl">{icon}</div><div className="mt-2 text-2xl font-black text-white">{value}</div><div className="text-xs text-slate-400">{label}</div></div>)}</div>
                         </section>
-                        <section className="rounded-2xl border border-slate-700/70 bg-[#101522] p-5 space-y-3"><h3 className="font-black text-white">{lang==='ua'?'Швидкі інструменти':'Быстрые инструменты'}</h3><div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">{[{id:'users',label:lang==='ua'?'Керування гравцями':'Управление игроками',icon:'👤'},{id:'factions',label:lang==='ua'?'Заявки фракцій':'Заявки фракций',icon:'📨'},{id:'licenses',label:lang==='ua'?'Ліцензії':'Лицензии',icon:'🪪'},{id:'content',label:lang==='ua'?'Новини та конкурси':'Новости и конкурсы',icon:'📰'},{id:'logs',label:lang==='ua'?'Журнал дій':'Журнал действий',icon:'📜'},...(isOwner?[{id:'owner',label:lang==='ua'?'Права адміністраторів':'Права администраторов',icon:'🛡️'},{id:'minigame_builder',label:lang==='ua'?'Конструктор мініігор':'Конструктор мини-игр',icon:'🎮'}]:[])] .map(item=><button key={item.id} onClick={()=>setAdminTab(item.id)} className="rounded-xl border border-white/10 bg-black/20 p-4 text-left font-bold text-slate-200 hover:border-cyan-400/40"><span className="mr-2">{item.icon}</span>{item.label}<span className="float-right text-cyan-300">→</span></button>)}</div></section>
+                        <section className="rounded-2xl border border-slate-700/70 bg-[#101522] p-5 space-y-3"><h3 className="font-black text-white">{lang==='ua'?'Швидкі інструменти':'Быстрые инструменты'}</h3><div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">{[{id:'users',label:lang==='ua'?'Керування гравцями':'Управление игроками',icon:'👤'},{id:'registry',label:lang==='ua'?'Пошук посвідчень':'Поиск удостоверений',icon:'🪪'},{id:'nft_grant',label:lang==='ua'?'Видача NFT':'Выдача NFT',icon:'💠'},{id:'factions',label:lang==='ua'?'Заявки фракцій':'Заявки фракций',icon:'📨'},{id:'licenses',label:lang==='ua'?'Ліцензії':'Лицензии',icon:'🪪'},{id:'content',label:lang==='ua'?'Новини та конкурси':'Новости и конкурсы',icon:'📰'},{id:'logs',label:lang==='ua'?'Журнал дій':'Журнал действий',icon:'📜'},...(isOwner?[{id:'owner',label:lang==='ua'?'Права адміністраторів':'Права администраторов',icon:'🛡️'},]:[])] .map(item=><button key={item.id} onClick={()=>setAdminTab(item.id)} className="rounded-xl border border-white/10 bg-black/20 p-4 text-left font-bold text-slate-200 hover:border-cyan-400/40"><span className="mr-2">{item.icon}</span>{item.label}<span className="float-right text-cyan-300">→</span></button>)}</div></section>
                         {isAdmin && <section className="rounded-2xl border border-slate-700/70 bg-[#101522] p-5 space-y-3"><h3 className="font-black text-white">{lang==='ua'?'Нотатка адміністратора':'Заметка администратора'}</h3><textarea value={adminNoticeDraft} onChange={e=>setAdminNoticeDraft(e.target.value)} rows={3} placeholder={lang==='ua'?'Особиста нотатка для поточної сесії...':'Личная заметка для текущей сессии...'} className="w-full rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white"/><p className="text-xs text-slate-500">{lang==='ua'?'Нотатка не публікується гравцям і не зберігається після виходу.':'Заметка не публикуется игрокам и не сохраняется после выхода.'}</p></section>}
                       </div>
+                    )}
+
+                    {adminTab === 'registry' && (
+                      <section className="rounded-2xl border border-cyan-400/25 bg-[#101522] p-5 space-y-4">
+                        <h2 className="text-xl font-black text-white">{lang==='ua'?'Пошук за номером посвідчення':'Поиск по номеру удостоверения'}</h2>
+                        <p className="text-sm text-slate-400">{lang==='ua'?'Доступно лише адміністрації. Введи номер посвідчення, щоб знайти профіль, фракцію та обліковий запис.':'Доступно только администрации. Введи номер удостоверения, чтобы найти профиль, фракцию и аккаунт.'}</p>
+                        <input value={registrySearch} onChange={e=>setRegistrySearch(e.target.value)} placeholder={lang==='ua'?'Номер посвідчення (останні 10 символів ID)':'Номер удостоверения (последние 10 символов ID)'} className="w-full rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white" />
+                        {registrySearch.trim() && allUsers.filter(u=>String(u.uid||'').slice(-10).toUpperCase()===registrySearch.trim().toUpperCase()).map(u=>(
+                          <article key={u.uid} className="rounded-xl border border-cyan-400/20 bg-black/20 p-4 space-y-2">
+                            <div className="flex items-center gap-3">{u.avatarUrl&&<img src={u.avatarUrl} alt="Avatar" className="h-12 w-12 rounded-xl object-cover"/>}<div><b className="text-white">{u.nickname}</b><p className="text-xs text-slate-400">{lang==='ua'?'Номер посвідчення':'Номер удостоверения'}: {String(u.uid||'').slice(-10).toUpperCase()}</p></div></div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-slate-300"><div>{lang==='ua'?'Фракція':'Фракция'}: <b className="text-cyan-200">{u.faction|| (lang==='ua'?'Не перебуває':'Не состоит')}</b></div><div>{lang==='ua'?'Посада / ранг':'Должность / ранг'}: <b>{u.rank||'—'}</b></div><div>{lang==='ua'?'Статус акаунта':'Статус аккаунта'}: <b>{u.ban?'Заблокований':'Активний'}</b></div><div>{lang==='ua'?'Роль порталу':'Роль портала'}: <b>{u.role||'PLAYER'}</b></div><div className="sm:col-span-2 break-all">UID: {u.uid}</div></div>
+                          </article>
+                        ))}
+                        {registrySearch.trim()&&!allUsers.some(u=>String(u.uid||'').slice(-10).toUpperCase()===registrySearch.trim().toUpperCase())&&<p className="text-sm text-amber-300">{lang==='ua'?'За цим номером посвідчення нічого не знайдено.':'По этому номеру удостоверения ничего не найдено.'}</p>}
+                      </section>
+                    )}
+
+                    {adminTab === 'nft_grant' && (
+                      <section className="rounded-2xl border border-fuchsia-400/25 bg-[#101522] p-5 space-y-4">
+                        <h2 className="text-xl font-black text-white">{lang==='ua'?'Видача NFT гравцю':'Выдача NFT игроку'}</h2>
+                        <p className="text-sm text-slate-400">{lang==='ua'?'Адміністратор може безкоштовно додати NFT до колекції гравця. Кожна видача записується в журнал дій.':'Администратор может бесплатно добавить NFT в коллекцию игрока. Каждая выдача записывается в журнал действий.'}</p>
+                        <input value={nftGrantNick} onChange={e=>setNftGrantNick(e.target.value)} placeholder={lang==='ua'?'Нікнейм гравця':'Никнейм игрока'} className="w-full rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white" />
+                        <select value={nftGrantId} onChange={e=>setNftGrantId(e.target.value)} className="w-full rounded-xl border border-slate-700 bg-[#090d16] p-3 text-sm text-white"><option value="">{lang==='ua'?'Оберіть NFT':'Выберите NFT'}</option>{shopItems.filter(x=>x.category==='profile-nft').map(x=><option key={x.id} value={x.id}>{lang==='ua'?x.nameUa:x.nameRu} · {x.price} €</option>)}</select>
+                        <button type="button" disabled={!nftGrantNick.trim()||!nftGrantId} onClick={()=>{const target=allUsers.find(u=>String(u.nickname||'').toLowerCase()===nftGrantNick.trim().toLowerCase());if(!target){addToast(lang==='ua'?'Гравця не знайдено.':'Игрок не найден.','error');return;}const owned=target.ownedThemes||[];if(owned.includes(nftGrantId)){addToast(lang==='ua'?'У гравця вже є цей NFT.':'У игрока уже есть этот NFT.','info');return;}const item=shopItems.find(x=>x.id===nftGrantId);updateUserRecord(target.uid,{ownedThemes:[...owned,nftGrantId]});logAdmin(`Видав NFT ${item?.nameUa||nftGrantId} гравцю ${target.nickname}`,`Выдал NFT ${item?.nameRu||nftGrantId} игроку ${target.nickname}`,target.nickname);setNftGrantNick('');setNftGrantId('');addToast(lang==='ua'?'NFT видано.':'NFT выдан.','success');}} className="rounded-xl bg-fuchsia-600 px-5 py-3 text-sm font-black text-white disabled:opacity-40">{lang==='ua'?'Видати NFT':'Выдать NFT'}</button>
+                      </section>
                     )}
 
                     {adminTab === 'users' && (
@@ -4809,59 +4927,7 @@
                       </div>
                     )}
 
-                    {adminTab === 'minigame_builder' && isOwner && (
-                      <section className="rounded-2xl border border-cyan-400/30 bg-[#101522] p-5 space-y-4">
-                        <div>
-                          <h2 className="text-xl font-black text-white">{lang === 'ua' ? 'Конструктор мініігор' : 'Конструктор мини-игр'}</h2>
-                          <p className="mt-1 text-sm text-slate-400">{lang === 'ua' ? 'Створюй власні ігри. Поки підтримується формат вікторини з варіантами відповіді.' : 'Создавай свои игры. Пока поддерживается формат викторины с вариантами ответа.'}</p>
-                        </div>
-                        <form onSubmit={(e) => {
-                          e.preventDefault();
-                          const options = customGameForm.options.split('|').map(x => sanitizeText(x, 60)).filter(Boolean);
-                          const answer = sanitizeText(customGameForm.answer, 60);
-                          if (options.length < 2 || options.length > 6 || !options.includes(answer)) {
-                            addToast(lang === 'ua' ? 'Додай від 2 до 6 варіантів, а правильну відповідь вкажи точно як один із них.' : 'Добавь от 2 до 6 вариантов, а правильный ответ укажи точно как один из них.', 'error');
-                            return;
-                          }
-                          const game = {
-                            id: 'owner_game_' + Date.now(),
-                            nameUa: sanitizeText(customGameForm.nameUa, 70),
-                            nameRu: sanitizeText(customGameForm.nameRu, 70),
-                            descUa: sanitizeText(customGameForm.descUa, 180),
-                            descRu: sanitizeText(customGameForm.descRu, 180),
-                            questionUa: sanitizeText(customGameForm.questionUa, 240),
-                            questionRu: sanitizeText(customGameForm.questionRu, 240),
-                            options, answer,
-                            reward: Math.min(100, Math.max(1, Number(customGameForm.reward) || 1)),
-                            createdAt: new Date().toISOString(),
-                            published: true
-                          };
-                          setCustomMiniGames(prev => [game, ...prev]);
-                          setCustomGameForm({ nameUa: '', nameRu: '', descUa: '', descRu: '', questionUa: '', questionRu: '', options: '', answer: '', reward: 20 });
-                          logAdmin('Створив мінігру: ' + game.nameUa, 'Создал мини-игру: ' + game.nameRu);
-                          addToast(lang === 'ua' ? 'Мінігру створено та опубліковано!' : 'Мини-игра создана и опубликована!', 'success');
-                        }} className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          <input required value={customGameForm.nameUa} onChange={e=>setCustomGameForm(p=>({...p,nameUa:e.target.value}))} placeholder="Назва українською" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.nameRu} onChange={e=>setCustomGameForm(p=>({...p,nameRu:e.target.value}))} placeholder="Название на русском" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.descUa} onChange={e=>setCustomGameForm(p=>({...p,descUa:e.target.value}))} placeholder="Опис українською" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.descRu} onChange={e=>setCustomGameForm(p=>({...p,descRu:e.target.value}))} placeholder="Описание на русском" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.questionUa} onChange={e=>setCustomGameForm(p=>({...p,questionUa:e.target.value}))} placeholder="Запитання українською" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.questionRu} onChange={e=>setCustomGameForm(p=>({...p,questionRu:e.target.value}))} placeholder="Вопрос на русском" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.options} onChange={e=>setCustomGameForm(p=>({...p,options:e.target.value}))} placeholder="Варіанти через | (напр. 2 | 4 | 6)" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <input required value={customGameForm.answer} onChange={e=>setCustomGameForm(p=>({...p,answer:e.target.value}))} placeholder="Точна правильна відповідь" className="rounded-xl bg-[#090d16] border border-slate-700 p-3 text-sm text-white"/>
-                          <label className="text-sm text-slate-300">{lang==='ua'?'Нагорода €':'Награда €'}<input type="number" min="1" max="100" value={customGameForm.reward} onChange={e=>setCustomGameForm(p=>({...p,reward:e.target.value}))} className="mt-1 w-full rounded-xl bg-[#090d16] border border-slate-700 p-3 text-white"/></label>
-                          <button type="submit" className="self-end rounded-xl bg-cyan-600 px-4 py-3 font-black text-white">{lang==='ua'?'Створити й опублікувати':'Создать и опубликовать'}</button>
-                        </form>
-                        <div className="space-y-2">
-                          <h3 className="font-bold text-white">{lang==='ua'?'Створені ігри':'Созданные игры'} ({customMiniGames.length})</h3>
-                          {customMiniGames.map(game=><div key={game.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-black/20 p-3">
-                            <div><div className="font-bold text-white">{lang==='ua'?game.nameUa:game.nameRu}</div><div className="text-xs text-slate-400">+{game.reward} €</div></div>
-                            <button onClick={()=>{setCustomMiniGames(prev=>prev.filter(x=>x.id!==game.id));if(activeCustomGame?.id===game.id)setActiveCustomGame(null);logAdmin('Видалив мінігру: '+game.nameUa,'Удалил мини-игру: '+game.nameRu);}} className="rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white">{lang==='ua'?'Видалити':'Удалить'}</button>
-                          </div>)}
-                          {!customMiniGames.length&&<p className="text-sm text-slate-500">{lang==='ua'?'Поки власних ігор немає.':'Пока своих игр нет.'}</p>}
-                        </div>
-                      </section>
-                    )}
+
 
                     {adminTab === 'owner' && isOwner && (
                       <div className="space-y-5">
